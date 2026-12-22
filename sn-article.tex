@@ -1,0 +1,328 @@
+\documentclass[sn-mathphys-num]{sn-jnl}
+\usepackage{graphicx,amsmath,amssymb,booktabs,multirow,algorithm,algpseudocode}
+
+\begin{document}
+\title[WaveGate-CP for Reliable Remote Sensing]{WaveGate-CP: Orthonormal Wavelet-Spectral Adaptive Gating and Shift-Stratified Conformal Prediction for Reliable Remote Sensing Scene Classification Under Atmospheric and Sensor Corruptions}
+
+\author*{\fnm{MD Matiur} \sur{Rahman}}\email{matiurrahman1353@gmail.com}
+\affil{\orgdiv{Department of Artificial Intelligence and Computer Science}, \orgname{Nantong University}, \orgaddress{\state{Jiangsu}, \country{China}}}
+
+\abstract{Deep neural classifiers reach over 95\% accuracy on clean remote sensing benchmarks, yet real satellite and aerial imagery is frequently degraded by thermal sensor noise, atmospheric haze, cloud occlusion, exposure drift, platform motion blur, and downlink JPEG compression. Under these degradations, standard convolutional and transformer models lose accuracy rapidly, become poorly calibrated, and break the coverage guarantees of split conformal prediction. We present WaveGate-CP, a lightweight plug-in architecture and uncertainty calibration method built around three components. First, an exact orthonormal 2D Haar Discrete Wavelet Transform (DWT/IDWT) feeds a factorized multi-band gating block (WaveGate) that reweights low- and high-frequency feature sub-bands per image while adding only 2.7\% parameters, matching SE, CBAM, and FcaNet. Second, a controlled spectral augmentation schedule (SpecAug) trains exclusively with Gaussian noise and mild photometric jitter so that seven physical Earth observation corruptions remain strictly unseen during training and calibration. Third, Wavelet-Stratified Conformal Prediction (WS-CP) derives an 8-dimensional label-free spectral-gate Mahalanobis shift score $\psi$(x) to assign test images into severity-dependent conformal strata. Across EuroSAT, UC Merced, and NWPU-RESISC45 with four backbones (ResNet-50, MobileNetV3-Large, ConvNeXt-Tiny, and Swin-Tiny) under 40 corruption regimes, WaveGate+SpecAug ranks first across 120 paired EuroSAT blocks (Friedman $\chi^2$ = 376.63, p = 2.44$\times$10$^{-77}$). It raises EuroSAT mean corruption accuracy from 41.26\% to 67.28\% (+26.02 pp; Holm-Wilcoxon p = 0.0063 over Vanilla+SpecAug and p < 2$\times$10⁻$^1$⁹ over attention and frequency baselines) and cuts corrupted Expected Calibration Error by 60.4\% (0.3157 to 0.1250). Consistent gains appear across all 12 backbone-dataset pairs (+7.42 to +28.36 pp, reaching 90.92\% mCA on UC Merced Swin-Tiny). On uncertainty quantification, WS-CP achieves the lowest severity coverage error on UC Merced (0.0584) and NWPU-RESISC45 (0.0826), halves Vanilla EuroSAT coverage error relative to RAPS (0.1554 vs. 0.3111), and detects shift without labels at +6.8 to +10.4 pp higher AUROC than MSP and Entropy on UC Merced and NWPU-RESISC45.}
+\keywords{Remote sensing scene classification; 2D Haar wavelet transform; Adaptive spectral gating; Conformal prediction; Distribution shift; Uncertainty quantification; Earth observation; Sensor corruptions}
+\maketitle
+
+\section{Introduction}
+Satellite and aerial scene classification supports land-cover mapping, flood assessment, crop monitoring, and urban planning [1-4]. Modern backbones such as ResNet-50 [10], MobileNetV3 [11], ConvNeXt [12], and Swin Transformer [13,14] routinely exceed 95\% top-1 accuracy on clean benchmark splits. In operational Earth observation (EO), however, images seldom arrive clean. Onboard sensors introduce Gaussian thermal noise, photon shot noise, and dead-pixel impulse spikes. Atmospheric scattering adds spatially varying haze [42,43] and partial cloud cover, while satellite attitude jitter and downlink bandwidth caps cause motion blur, exposure drift, and blocky JPEG artifacts [5,9].
+
+Recent remote sensing studies in Signal, Image and Video Processing and related journals have shown that wavelet transforms and multi-scale feature fusion improve scene recognition on complex aerial imagery [6-9,18-20]. Even so, three practical problems remain open when models move from curated datasets to degraded orbital feeds. First, existing channel-attention blocks such as SE-Net [15], CBAM [16], and FcaNet [17] apply fixed pooling or static DCT weights. They do not separate low-frequency approximation energy (LL) from directional high-frequency detail bands (LH, HL, HH) adaptively for each input image. Second, many evaluation protocols inject the same test corruptions into training augmentation, making it hard to tell whether a model truly generalizes to unseen physical degradations. Third, uncertainty estimators including temperature scaling [28] and standard split conformal prediction methods such as LAC [37], APS [31], and RAPS [32] assume exchangeability between calibration and test data [30,33]. When severe haze or noise breaks that assumption, prediction sets suffer sharp undercoverage [29,34-36].
+
+Our approach starts from a simple physical observation illustrated in Fig. 2. Distinct EO corruptions distort the 2D Haar wavelet energy spectrum in opposite directions. Thermal, shot, and impulse noise dump excess energy into the high-frequency LH, HL, and HH sub-bands. In contrast, atmospheric haze and motion blur wipe out high-frequency detail while leaving low-frequency LL energy dominant. If a network explicitly decomposes intermediate features through an orthonormal 2D Haar transform, it can learn per-image spectral gates that dampen corrupted detail bands under noise and boost edge contrast under haze. Better yet, those same learned gates and input sub-band log-energies form a compact 8-dimensional diagnostic vector at zero extra labeling cost.
+
+We build this idea into WaveGate-CP (Fig. 1) and test it under strict, leakage-free experimental controls. Specifically, this paper makes four concrete contributions: (1) We design WaveGate, a parameter-matched (+2.7\%, matching SE, CBAM, and FcaNet) adaptive spectral gating block built on an exact Parseval-preserving 2D Haar DWT/IDWT (Theorem 1), adding at most 0.27 ms/image GPU latency. (2) We benchmark eight controlled methods across three random seeds on EuroSAT and extend testing across three public EO datasets (EuroSAT, UC Merced, NWPU-RESISC45) and four distinct backbone families under 40 corruption regimes, keeping seven of eight physical corruptions strictly unseen during training and calibration. (3) We introduce Wavelet-Stratified Conformal Prediction (WS-CP) together with a label-free Mahalanobis spectral-gate shift detector $\psi$(x) (Proposition 1, Algorithm 1) that adapts conformal quantiles to shift severity without requiring test labels. (4) We run Friedman and Holm-Bonferroni Wilcoxon significance tests across 120 paired blocks, an eight-setting ablation isolating static weights, reduction ratios, stage placement, and energy descriptors, plus a candid analysis of both successes and failure cases using Grad-CAM [41].
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.98\textwidth]{figures/fig0_wavegate_cp_architecture.png}
+\caption{Overview of WaveGate-CP architecture and shift-stratified conformal prediction.}\label{fig:arch}
+\end{figure}
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.98\textwidth]{figures/fig1_spectral_corruption_physics.png}
+\caption{Physical EO corruptions (Severity 4) and their 2D Haar wavelet energy signatures.}\label{fig:physics}
+\end{figure}
+
+\section{Related Work}
+\subsection{Remote Sensing Scene Classification Under Degradation}
+Scene classification datasets have progressed from early aerial benchmarks such as UC Merced [2] to Sentinel-2 EuroSAT [1] and the 45-class NWPU-RESISC45 collection [3,4]. Recent architectures in Signal, Image and Video Processing tackle scale variation and cluttered backgrounds through wavelet transformers (SiWformer [6]), lightweight feature fusion (CEFFNet [7]), rectangular convolutional self-attention (RCSFN [8]), and weighted ensembles for smoke-like atmospheric scenes [9]. Meanwhile, corruption stress tests modeled after ImageNet-C [5] show that CNNs trained on clean images over-rely on high-frequency surface texture [27] and degrade sharply under unseen shifts [26,46]. Our benchmark evaluates four distinct architectural families across 40 EO corruption conditions so that architectural effects can be separated cleanly from training augmentation.
+
+\subsection{Frequency- and Wavelet-Domain Neural Modules}
+Global average pooling in SE-Net [15] and combined average-max pooling in CBAM [16] capture only the zero-order spatial DC component of feature maps. FcaNet [17] addresses this limitation by projecting channels onto selected 2D discrete cosine transform (DCT) basis components, though the basis selection remains static across inputs. Fourier-domain studies have further connected high-frequency feature sensitivity to noise fragility [23], motivating amplitude-phase recombination (APR [24]) and Fourier augmentation (FACT [25]). In the wavelet literature [21,22], WaveCNets [18] replace strided downsampling with low-pass wavelet filtering, Wave-ViT [19] uses invertible wavelets inside transformer self-attention, and WTConv [20] expands receptive fields via cascaded wavelet convolutions. WaveGate differs in two practical ways: it preserves exact invertibility via orthonormal 2D Haar DWT/IDWT as a drop-in residual module for any pretrained CNN or ViT stage, and it combines both spatial mean and Parseval RMS energy statistics through a factorized cross-band gate.
+
+\subsection{Uncertainty Calibration, Conformal Prediction, and OOD Detection}
+Trustworthy EO systems need calibrated probabilities alongside reliable abstention or set-valued outputs [28,29,44]. Post-hoc temperature scaling [28] improves clean calibration while leaving feature-attribution rankings unchanged [50], yet scalar temperature fails to track severe distribution shifts [29]. Split conformal prediction (LAC [37], APS [31], RAPS [32]) provides distribution-free coverage guarantees under exchangeability [30,33], but empirical coverage drops below 1 - $\alpha$ under covariate or sensor shift [34,35]. Weighted conformal prediction [34] requires density ratios, while adaptive conformal inference [36] relies on sequential ground-truth labels that are unavailable during blind satellite inference. For shift detection, maximum softmax probability (MSP [38]), free energy [39], feature-space Mahalanobis distance [40], and Dirichlet prior networks [45] have been explored. WS-CP bridges these lines of work by computing a Ledoit-Wolf shrunk Mahalanobis distance [47] directly in the 8-D wavelet-gate space, driving both label-free OOD alerts and stratum-conditioned conformal sets.
+
+\section{Methodology: WaveGate-CP}
+\subsection{Exact Orthonormal 2D Haar DWT and IDWT}
+
+Let X $\in$ $\mathbb{R}$^(B$\times$C$\times$H$\times$W) denote an intermediate feature tensor at network stage l. We decompose each channel independently using stride-2 depthwise convolution with the four fixed orthonormal 2$\times$2 Haar kernels:
+
+\begin{equation}
+W_{LL}=\tfrac{1}{2}\begin{bmatrix}1&1\\1&1\end{bmatrix},\; W_{LH}=\tfrac{1}{2}\begin{bmatrix}1&1\\-1&-1\end{bmatrix},\; W_{HL}=\tfrac{1}{2}\begin{bmatrix}1&-1\\1&-1\end{bmatrix},\; W_{HH}=\tfrac{1}{2}\begin{bmatrix}1&-1\\-1&1\end{bmatrix}
+\end{equation}
+
+Applying these filters yields four half-resolution sub-bands X\_b $\in$ $\mathbb{R}$^(B$\times$C$\times$H'$\times$W') for b $\in$ {LL, LH, HL, HH}, where H' = $\lceil$H/2$\rceil$ and W' = $\lceil$W/2$\rceil$. Whenever H or W is odd (such as 7$\times$7 deep maps), symmetric reflection padding of one pixel is applied before DWT and cropped immediately after transposed-convolution IDWT:
+
+\begin{equation}
+\{X_{LL},X_{LH},X_{HL},X_{HH}\}=\mathrm{DWT}_{2\mathrm{D}}(X),\qquad X_{\mathrm{rec}}=\mathrm{IDWT}_{2\mathrm{D}}(\tilde{X}_{LL},\tilde{X}_{LH},\tilde{X}_{HL},\tilde{X}_{HH})_{0:H,0:W}
+\end{equation}
+
+\noindent\textbf{Theorem 1 (Exact Invertibility and Parseval Energy Conservation).} Because the four flattened Haar kernels form an orthonormal basis of $\mathbb{R}$$^4$ (W\_Haar^T W\_Haar = I\_4), for any even-sized feature tensor X $\in$ $\mathbb{R}$^(B$\times$C$\times$H$\times$W) the forward and inverse operators satisfy exact reconstruction IDWT\_2D(DWT\_2D(X)) = X and exact L2 energy conservation: $\|$X$\|$\_F$^2$ = $\|$X\_LL$\|$\_F$^2$ + $\|$X\_LH$\|$\_F$^2$ + $\|$X\_HL$\|$\_F$^2$ + $\|$X\_HH$\|$\_F$^2$. Numerical validation in single-precision float32 confirms a maximum reconstruction error of 2.98$\times$10$^{-7}$ and a relative Parseval energy error of 7.98$\times$10⁻$^8$, with exact shape-preserving recovery on odd 7$\times$7 feature grids.
+
+\subsection{Factorized Multi-Band Adaptive Gating (WaveGate)}
+
+A naive spectral gate that concatenates all four sub-band descriptors into a single MLP over 4C channels would incur O(16C$^2$/r) parameters, inflating ResNet-50 by more than 25\% and breaking fair parameter comparison with SE-Net, CBAM, and FcaNet. To keep parameter overhead below 3\%, WaveGate computes two complementary spatial statistics per sub-band b $\in$ {LL, LH, HL, HH}: the channel mean u\_b and the Parseval RMS energy e\_b:
+
+\begin{equation}
+u_b = \frac{1}{H'W'}\sum_{h,w} X_{b,:,:,h,w},\qquad e_b = \sqrt{\frac{1}{H'W'}\sum_{h,w} X_{b,:,:,h,w}^2 + \varepsilon}
+\end{equation}
+
+Stacking these statistics produces U, E $\in$ $\mathbb{R}$^(B$\times$4$\times$C). WaveGate then factorizes gating into a channel-shared cross-band MLP f\_band : $\mathbb{R}$$^8$ $\to$ $\mathbb{R}$$^1$⁶ $\to$ $\mathbb{R}$$^4$ and a band-shared channel bottleneck f\_chan : $\mathbb{R}$^C $\to$ $\mathbb{R}$^(C/r) $\to$ $\mathbb{R}$^C (with reduction ratio r = 16, matching SE-Net's exact parameter budget), followed by a learnable 4$\times$4 cross-band coupling matrix M\_mix initialized to I\_4 with bias b\_mix = [0.4, 0, 0, 0]^T:
+
+\begin{equation}
+G_{\mathrm{band}} = f_{\mathrm{band}}([U;\,E]^{\top})^{\top},\qquad G_{\mathrm{chan}} = f_{\mathrm{chan}}\!\left(\tfrac{1}{2}(U+E)\right)
+\end{equation}
+
+\begin{equation}
+G = \sigma\!\left(M_{\mathrm{mix}}(G_{\mathrm{band}} + G_{\mathrm{chan}}) + b_{\mathrm{mix}}\right) \in (0,1)^{B\times 4\times C}
+\end{equation}
+
+Each sub-band is rescaled by its adaptive gate X̃\_b = G\_b $\odot$ X\_b prior to exact IDWT reconstruction. A learnable scalar residual weight $\gamma$ (initialized to 0.25) blends the spectrally filtered tensor back with the identity skip connection so that pretrained backbone representations remain stable at epoch 0:
+
+\begin{equation}
+X_{\mathrm{out}} = X + \gamma\left(\mathrm{IDWT}_{2\mathrm{D}}(G_{LL}\odot X_{LL}, G_{LH}\odot X_{LH}, G_{HL}\odot X_{HL}, G_{HH}\odot X_{HH}) - X\right)
+\end{equation}
+
+Inserted at stages 3 and 4 of ResNet-50 ($C_3$ = 1024, $C_4$ = 2048), WaveGate adds 0.66M parameters (+2.7\%, total 24.96M), matching SE-Block (24.96M), CBAM (24.96M), and FcaNet-DCT (24.96M). On ConvNeXt-Tiny and Swin-Tiny ($C_3$ = 384, $C_4$ = 768), total overhead is only +0.09M parameters (+0.32\%).
+
+\subsection{Controlled Spectral-Aware Training Augmentation (SpecAug)}
+
+During early experiments, we noticed that clean-trained spectral gates drift toward near-constant weights because clean training images exhibit uniform high-frequency statistics. To expose WaveGate to broadband spectral perturbation without leaking test corruptions, SpecAug applies only additive Gaussian noise (p = 0.50, $\sigma$ ~ U(0.02, 0.16)) plus mild brightness/contrast jitter (p = 0.40) during training:
+
+\begin{equation}
+x_{\mathrm{aug}} = \mathrm{clip}(\alpha_c x + \beta_b + \xi,\, 0,\, 1),\qquad \xi \sim \mathcal{N}(0,\sigma^2 I),\quad \sigma \sim \mathcal{U}(0.02, 0.16)
+\end{equation}
+
+All seven remaining EO corruptions (shot noise, impulse noise, atmospheric haze, cloud occlusion, low-light radiometric drift, directional motion blur, and JPEG compression) are excluded from both training and conformal calibration. Including Vanilla+SpecAug as a dedicated baseline in Experiment 1 isolates the exact contribution of WaveGate beyond SpecAug.
+
+\subsection{Label-Free Spectral Shift Score and Wavelet-Stratified Conformal Prediction (WS-CP)}
+
+On every forward pass, WaveGate computes an 8-dimensional label-free spectral-gate signature s(x) $\in$ $\mathbb{R}$$^8$ by concatenating the four input Haar log-energy ratios with the channel-averaged learned stage-3/4 gates $\bar{g}$:
+
+\begin{equation}
+s(x) = \left[\log\!\frac{E_{LL}}{E_{\mathrm{tot}}},\,\log\!\frac{E_{LH}}{E_{\mathrm{tot}}},\,\log\!\frac{E_{HL}}{E_{\mathrm{tot}}},\,\log\!\frac{E_{HH}}{E_{\mathrm{tot}}},\,\bar{g}_{LL},\,\bar{g}_{LH},\,\bar{g}_{HL},\,\bar{g}_{HH}\right]^{\top}
+\end{equation}
+
+Using clean calibration samples D\_cal, we estimate the mean $\mu_0$ and Ledoit-Wolf shrunk covariance $\Sigma_0$ [47] of s(x) to define the unsupervised Mahalanobis spectral shift score $\psi$(x):
+
+\begin{equation}
+\psi(x) = \sqrt{(s(x)-\mu_0)^{\top}\Sigma_0^{-1}(s(x)-\mu_0)}
+\end{equation}
+
+Higher $\psi$(x) directly signals departure from the clean spectral-gate manifold and serves as a label-free OOD/corruption detector. Next, we fit scalar temperature T > 0 by minimizing negative log-likelihood on D\_cal [28], yielding calibrated probabilities p\_T(x) = softmax(z(x)/T). For any class y, we compute the Regularized Adaptive Prediction Sets (RAPS [32]) nonconformity score with penalty λ\_reg = 0.02 and k\_reg = 2:
+
+\begin{equation}
+S_{\mathrm{RAPS}}(x,y;T) = \sum_{j:\,p_{T,j} > p_{T,y}} p_{T,j} + u\,p_{T,y} + \lambda_{\mathrm{reg}}\max(0,\mathrm{rank}(y)-k_{\mathrm{reg}}),\quad u\sim\mathcal{U}(0,1)
+\end{equation}
+
+To calibrate across shift severities without seeing the seven unseen EO corruptions, we create Gaussian-perturbed calibration copies D\_pert spanning five noise levels and partition D\_cal ∪ D\_pert into K = 4 strata via empirical quantiles $\tau_1$ < $\tau_2$ < $\tau_3$ of $\psi$(x). Within each stratum k $\in$ {1, ..., K} holding n\_k samples, WS-CP computes the finite-sample corrected quantile q\_k and outputs the adaptive conformal set C\_WS(x):
+
+\begin{equation}
+q_k = \mathrm{Quantile}\!\left(\{S_{\mathrm{RAPS}}(x_i,y_i;T)\}_{i\in \mathcal{I}_k},\;\frac{\lceil(n_k+1)(1-\alpha)\rceil}{n_k}\right)
+\end{equation}
+
+\begin{equation}
+C_{\mathrm{WS}}(x) = \left\{y\in\{1,\dots,L\} : S_{\mathrm{RAPS}}(x,y;T) \le q_k\right\},\qquad k = \mathrm{bin}(\psi(x)) \in \{1,\dots,K\}
+\end{equation}
+
+\noindent\textbf{Proposition 1 (Stratum-Conditional Finite-Sample Coverage).} Suppose a test pair (X\_test, Y\_test) assigned to stratum k = bin($\psi$(X\_test)) is exchangeable with the n\_k calibration pairs in stratum I\_k. By the standard split conformal lemma [30,33] applied conditionally on the stratum event {bin($\psi$(X)) = k}, the prediction set in Eq. (12) satisfies P(Y\_test $\in$ C\_WS(X\_test) | bin($\psi$(X\_test)) = k) $\ge$ 1 - $\alpha$. Under non-exchangeable unseen physical corruptions, routing test inputs by $\psi$(x) keeps clean sets near-singleton (stratum 1) while expanding corrupted sets smoothly as shift grows.
+
+\begin{algorithm}[t]
+\caption{WaveGate-CP Offline Calibration and Label-Free Shift-Stratified Inference}
+\begin{algorithmic}[1]
+\State Input: Trained WaveGate network f\_θ, clean calibration set D\_cal, miscoverage $\alpha$, strata K = 4.
+\State 1. Offline Calibration:
+\State    a. Run f\_θ on D\_cal to obtain clean logits {z\_i} and 8-D spectral-gate signatures {s\_i} via Eq. (8).
+\State    b. Fit temperature T minimizing NLL on D\_cal; fit Ledoit-Wolf shrunk ($\mu_0$, $\Sigma_0$) on {s\_i}.
+\State    c. Build Gaussian-perturbed calibration copies D\_pert (7 physical EO corruptions excluded).
+\State    d. Compute Mahalanobis shift scores $\psi$\_j via Eq. (9) for all j $\in$ D\_cal ∪ D\_pert.
+\State    e. Partition D\_cal ∪ D\_pert into K equal-mass $\psi$-strata $I_1$..I\_K; compute q\_k via Eqs. (10)-(11).
+\State 2. Online Label-Free Inference:
+\State    a. Given test image x, compute (z, s(x)) = f\_θ(x) in one forward pass and score $\psi$(x) via Eq. (9).
+\State    b. Raise an OOD/corruption alert when $\psi$(x) exceeds the clean 95th percentile threshold.
+\State    c. Select stratum k = bin($\psi$(x)) and output prediction set C\_WS(x) via Eq. (12).
+\end{algorithmic}
+\end{algorithm}
+
+\section{Experimental Setup}
+Datasets and Leakage-Free Splits. We evaluate on three standard public optical remote sensing scene benchmarks covering distinct sensors, ground sampling distances, and class counts: EuroSAT RGB [1] (27,000 Sentinel-2 patches, 10 classes), UC Merced Land Use (UCM) [2] (2,100 aerial orthophotos, 21 classes), and NWPU-RESISC45 [3] (31,500 multi-resolution satellite scenes, 45 classes). Every dataset is partitioned by stratified sampling (fixed seed 2026) into strictly disjoint 60\% Train, 10\% Validation, 15\% Calibration, and 15\% Test splits. Calibration examples never enter model training, and test examples never enter temperature fitting or conformal quantile estimation. Images are resized to 128$\times$128 (and upsampled to 224$\times$224 inside Swin-Tiny).
+
+Forty Physical EO Corruption Regimes. Every trained model is stressed across 8 physical EO corruptions at 5 severity levels (S1 mild to S5 severe): Gaussian thermal noise, Poisson shot noise, salt-and-pepper impulse noise, Koschmieder atmospheric haze [42,43], localized Gaussian cloud occlusion, low-light radiometric exposure drift, directional motion blur, and downlink JPEG compression (pre-cached into a deterministic bank per severity). Seven of the eight corruptions (all except Gaussian noise) are never seen during training or calibration.
+
+Experimental Design, Training Budgets, and Statistical Protocol. Experiment 1 (EuroSAT, ResNet-50, 3 seeds: 42, 43, 44) compares eight parameter- and recipe-controlled methods for 8 epochs each: Vanilla, SE-Block [15], CBAM [16], FcaNet-DCT [17], FreqAug-APR [24], WaveGate (Ours), Vanilla+SpecAug, and WaveGate+SpecAug. All models train with AdamW (encoder lr 1.5$\times$10⁻$^4$, head lr 7.5$\times$10⁻$^4$, cosine decay, label smoothing 0.05, mixed precision FP16) on an NVIDIA Tesla T4/P100 GPU. To keep total GPU compute reproducible within a single session, the eight-configuration controlled ablation (Table 3) uses a matched 6-epoch budget on seed 42, and Experiment 2 (Table 2, 12 backbone-dataset pairs across ResNet-50 [10], MobileNetV3-Large [11], ConvNeXt-Tiny [12], and Swin-Tiny [13]) uses single-seed runs (seed 42; 6 epochs on EuroSAT/RESISC45 and 14 epochs on the smaller UCM set, with 5/10 epochs for Swin-Tiny). We report Clean Accuracy, Mean Corruption Accuracy (mCA over 40 conditions), Unseen-7 mCA (excluding Gaussian noise), Corrupted Expected Calibration Error (Corr ECE), GPU latency (ms/image), Severity Coverage Gap (CovGap = mean |cov - (1-$\alpha$)| across Clean and S1--S5), Worst-Case Undercoverage, and label-free OOD AUROC. Global statistical significance is evaluated via the Friedman test [49] over all 120 paired seed $\times$ corruption $\times$ severity blocks, followed by two-sided Wilcoxon signed-rank tests with Holm-Bonferroni correction [48].
+
+\section{Results and Analysis}
+\subsection{Primary 3-Seed EuroSAT Benchmark and Statistical Significance}
+Table 1 and Fig. 3 report the 3-seed EuroSAT comparison across 40 corruption regimes. Clean-trained attention and frequency plug-ins do not improve corruption resilience on their own: SE-Block (41.31\% mCA), CBAM (40.35\%), FcaNet-DCT (39.95\%), and FreqAug-APR (39.47\%) remain near or below Vanilla ResNet-50 (41.26\%). Without augmentation, WaveGate improves slightly to 42.00\% mCA (+0.74 pp), raises Unseen-7 mCA to 44.98\%, and lowers Corrupted ECE from 0.3157 to 0.2672. Once paired with controlled SpecAug, WaveGate+SpecAug reaches 67.28\% $\pm$ 0.62\% mCA (+26.02 pp over Vanilla) and 65.56\% $\pm$ 0.70\% Unseen-7 mCA (+21.39 pp), cutting Corrupted ECE by 60.4\% (0.3157 $\to$ 0.1250) at 0.78 ms/image. Across all 120 paired blocks, the Friedman test yields $\chi^2$ = 376.63 (p = 2.44$\times$10$^{-77}$), placing WaveGate+SpecAug \#1 overall (average rank 1.73 vs. 2.09 for Vanilla+SpecAug and 4.78--5.91 for all other baselines). Paired Holm-Wilcoxon tests confirm that WaveGate+SpecAug outperforms every comparator significantly, including Vanilla+SpecAug (+0.61 pp, lower cross-seed SD 0.62 vs. 0.93, p\_holm = 0.0063) and all attention/frequency plug-ins (p\_holm < 2$\times$10⁻$^1$⁹).
+
+\begin{table}[t]
+\centering
+\caption{Primary 3-seed EuroSAT benchmark (ResNet-50, 8 epochs, 120 paired blocks).}\label{tab:exp1}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lcccccccc}
+\toprule
+\textbf{Method} & \textbf{Params} & \textbf{Clean} & \textbf{mCA} & \textbf{Unseen-7} & \textbf{Corr ECE} & \textbf{Lat} & \textbf{Rank} & \textbf{Holm p} \\
+\midrule
+Vanilla & 24.30M & 98.21 $\pm$ 0.17 & 41.26 $\pm$ 1.02 & 44.17 $\pm$ 1.19 & 0.3157 & 0.62 & 5.17 & 7.76e-20 \\
+SE-Block & 24.96M & 98.25 $\pm$ 0.05 & 41.31 $\pm$ 1.19 & 44.26 $\pm$ 0.92 & 0.2420 & 0.83 & 5.22 & 1.53e-19 \\
+CBAM & 24.96M & 98.07 $\pm$ 0.20 & 40.35 $\pm$ 1.60 & 43.52 $\pm$ 1.73 & 0.2652 & 0.75 & 5.55 & 1.62e-19 \\
+FcaNet-DCT & 24.96M & 98.28 $\pm$ 0.16 & 39.95 $\pm$ 0.70 & 42.96 $\pm$ 0.66 & 0.2478 & 0.99 & 5.91 & 1.89e-19 \\
+FreqAug-APR & 24.30M & 98.05 $\pm$ 0.13 & 39.47 $\pm$ 0.46 & 42.42 $\pm$ 0.37 & 0.2840 & 0.84 & 5.55 & 4.87e-20 \\
+WaveGate (Ours) & 24.96M & 98.15 $\pm$ 0.19 & 42.00 $\pm$ 0.82 & 44.98 $\pm$ 1.10 & 0.2672 & 0.77 & 4.78 & 1.17e-19 \\
+Vanilla+SpecAug & 24.30M & 97.59 $\pm$ 0.22 & 66.67 $\pm$ 0.93 & 64.97 $\pm$ 1.06 & 0.1277 & 0.56 & 2.09 & 0.0063 \\
+WaveGate+SpecAug & 24.96M & 97.47 $\pm$ 0.16 & 67.28 $\pm$ 0.62 & 65.56 $\pm$ 0.70 & 0.1250 & 0.78 & 1.73 & Ref. \\
+\bottomrule
+\end{tabular}}
+\end{table}
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.98\textwidth]{figures/fig2_main_robustness_and_cd.png}
+\caption{EuroSAT severity robustness (3-seed mean +/- SD) and per-corruption breakdown.}\label{fig:exp1}
+\end{figure}
+\subsection{Architecture-Agnostic and Cross-Dataset Generalization}
+Table 2 and Fig. 4 show that WaveGate+SpecAug generalizes across all four backbone families and all three EO datasets, recording positive gains in 12 out of 12 pairs (+7.42 to +28.36 pp mCA). On EuroSAT, ConvNeXt-Tiny climbs from 52.05\% to 79.01\% mCA (+26.96 pp), Swin-Tiny rises from 51.47\% to 76.50\% (+25.03 pp), and compact MobileNetV3-Large (3.37M parameters) jumps by +28.36 pp (37.38\% $\to$ 65.74\%). On UC Merced, Swin-Tiny + WaveGate+SpecAug achieves 99.37\% clean accuracy and 90.92\% mCA (+9.63 pp, ECE 0.073), while ResNet-50 gains +19.92 pp (60.67\% $\to$ 80.59\%). On the 45-class NWPU-RESISC45 benchmark, ConvNeXt-Tiny reaches 76.62\% mCA (+11.39 pp) and MobileNetV3-Large gains +18.78 pp (45.58\% $\to$ 64.35\%). Notice that on UC Merced ConvNeXt-Tiny and RESISC45 ResNet-50, standalone WaveGate without SpecAug already improves mCA by +3.14 pp (79.23\% $\to$ 82.37\%) and +1.21 pp (48.91\% $\to$ 50.12\%). Across every architecture, GPU latency overhead stays within 0.10--0.27 ms/image (Fig. 7c).
+
+\begin{table}[t]
+\centering
+\caption{Cross-dataset and multi-backbone generalization across 12 pairs (seed 42).}\label{tab:exp2}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lcccccccc}
+\toprule
+\textbf{Dataset} & \textbf{Backbone} & \textbf{Clean (V/Ours)} & \textbf{Vanilla} & \textbf{WaveGate} & \textbf{WG+SpecAug} & \textbf{Gain} & \textbf{ECE} & \textbf{Lat} \\
+\midrule
+EuroSAT & ResNet-50 & 98.1 / 97.5 & 41.78 & 41.19 & 67.07 & +25.29 & 0.318 $\to$ 0.125 & 0.78 \\
+EuroSAT & MobileNetV3-L & 98.4 / 97.7 & 37.38 & 37.67 & 65.74 & +28.36 & 0.299 $\to$ 0.147 & 0.85 \\
+EuroSAT & ConvNeXt-Tiny & 98.9 / 98.6 & 52.05 & 54.75 & 79.01 & +26.96 & 0.348 $\to$ 0.121 & 0.86 \\
+EuroSAT & Swin-Tiny & 98.9 / 98.4 & 51.47 & 50.73 & 76.50 & +25.03 & 0.305 $\to$ 0.131 & 2.31 \\
+UCM & ResNet-50 & 95.2 / 96.2 & 60.67 & 61.83 & 80.59 & +19.92 & 0.129 $\to$ 0.090 & 0.80 \\
+UCM & MobileNetV3-L & 98.1 / 96.8 & 57.66 & 57.77 & 74.62 & +16.96 & 0.136 $\to$ 0.134 & 0.86 \\
+UCM & ConvNeXt-Tiny & 98.7 / 96.8 & 79.23 & 82.37 & 86.65 & +7.42 & 0.120 $\to$ 0.084 & 0.84 \\
+UCM & Swin-Tiny & 98.7 / 99.4 & 81.29 & 81.37 & 90.92 & +9.63 & 0.090 $\to$ 0.073 & 2.31 \\
+RESISC45 & ResNet-50 & 91.5 / 91.7 & 48.91 & 50.12 & 63.06 & +14.15 & 0.146 $\to$ 0.110 & 0.77 \\
+RESISC45 & MobileNetV3-L & 93.2 / 92.3 & 45.58 & 45.56 & 64.35 & +18.78 & 0.135 $\to$ 0.108 & 0.82 \\
+RESISC45 & ConvNeXt-Tiny & 96.6 / 96.4 & 65.23 & 65.52 & 76.62 & +11.39 & 0.153 $\to$ 0.101 & 0.88 \\
+RESISC45 & Swin-Tiny & 96.4 / 96.1 & 65.79 & 64.08 & 74.97 & +9.18 & 0.115 $\to$ 0.100 & 2.31 \\
+\bottomrule
+\end{tabular}}
+\end{table}
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.98\textwidth]{figures/fig3_multidataset_multibackbone.png}
+\caption{Mean Corruption Accuracy across EuroSAT, UC Merced, and NWPU-RESISC45.}\label{fig:exp2}
+\end{figure}
+\subsection{Learned Spectral Gate Dynamics and Controlled Ablations}
+Fig. 5 inspects how WaveGate's learned sub-band gates react at Severity 5 compared to clean EuroSAT scenes. When thermal, shot, or impulse noise hits the input, WaveGate consistently suppresses detail bands ($\Delta g$\_HL = -0.43 to -0.67 $\times$ 10⁻$^2$, $\Delta g$\_HH = -0.39 to -0.55 $\times$ 10⁻$^2$) along with noisy approximation variance. Under Atmospheric Haze and Cloud Occlusion, gate adaptation reverses sign (+0.04 to +0.68 $\times$ 10⁻$^2$), amplifying attenuated structural edges. Table 3 and Fig. 7b verify each component under a controlled 6-epoch ablation schedule (explaining why the 6-epoch default r = 16 row sits at 64.79\% mCA vs. 67.28\% under the 8-epoch main schedule in Table 1). Replacing input-adaptive gating with learnable static band weights (WaveGate-Static) drops mCA to 63.31\% (-1.48 to -2.25 pp below adaptive variants). Placing WaveGate only at Stage 4 drops mCA to 63.19\%, whereas Stage-3 (64.89\%) and dual-stage placement (64.79\%--65.35\%) preserve mid-level edge filtering. Most tellingly, RMS Energy Only (65.56\% mCA, Corrupted ECE 0.1043) beats Mean Descriptor Only (63.35\% mCA) by +2.21 pp, confirming that Parseval L2 band energy carries sharper corruption cues than spatial averages.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.98\textwidth]{figures/fig4_wavegate_dynamics.png}
+\caption{Learned sub-band gate adaptation and dynamic frequency trajectories.}\label{fig:gates}
+\end{figure}
+\begin{table}[t]
+\centering
+\caption{Controlled WaveGate ablations on EuroSAT (6-epoch budget, seed 42).}\label{tab:abl}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lccccc}
+\toprule
+\textbf{Configuration} & \textbf{Params} & \textbf{Clean} & \textbf{mCA} & \textbf{Unseen-7} & \textbf{Corr ECE} \\
+\midrule
+WaveGate-Static (No Adaptive) & 24.31M & 96.79\% & 63.31\% & 61.81\% & 0.1254 \\
+WaveGate (r=8, Both, Full) & 25.61M & 96.91\% & 65.35\% & 63.75\% & 0.1204 \\
+WaveGate (r=16, Both, Full) & 24.96M & 96.79\% & 64.79\% & 63.41\% & 0.1285 \\
+WaveGate (r=32, Both, Full) & 24.63M & 97.04\% & 64.86\% & 63.11\% & 0.1521 \\
+WaveGate (Stage-3 Only) & 24.43M & 96.77\% & 64.89\% & 63.19\% & 0.1376 \\
+WaveGate (Stage-4 Only) & 24.83M & 97.06\% & 63.19\% & 61.24\% & 0.1389 \\
+WaveGate (Mean Desc Only) & 24.96M & 97.16\% & 63.35\% & 61.41\% & 0.1337 \\
+WaveGate (RMS Energy Only) & 24.96M & 97.26\% & 65.56\% & 63.88\% & 0.1043 \\
+\bottomrule
+\end{tabular}}
+\end{table}
+\subsection{Conformal Prediction (WS-CP), Label-Free Shift Detection, and Qualitative Analysis}
+Table 4 and Fig. 6 compare six conformal predictors at nominal 90\% coverage ($\alpha$ = 0.10). On Vanilla ResNet-50 (EuroSAT), LAC collapses to 24.0\% coverage at Severity 5 (CovGap 0.4297) and RAPS falls to 41.3\% (CovGap 0.3111). Mixed-RAPS lifts Severity-5 coverage to 49.7\%, yet inflates clean prediction set size from 1.06 to 2.05. WS-CP cuts RAPS coverage error in half (CovGap 0.1554 vs. 0.3111), boosts Severity-5 coverage by +22.7 pp (to 64.0\%), and holds clean set size at 1.09. Across multi-dataset WaveGate+SpecAug models, WS-CP delivers the lowest Severity Coverage Gap of all six methods on both UC Merced (0.0584, clean set size 1.17) and NWPU-RESISC45 (0.0826, worst undercoverage 0.2214 vs. 0.3042 for RAPS and 0.5447 for LAC). A closer look at EuroSAT (WaveGate+SpecAug) reveals an instructive coverage-efficiency trade-off: APS (0.0903) and RAPS (0.1006) record slightly lower CovGap than WS-CP (0.1115), but do so by outputting larger prediction sets on both corrupted scenes (1.98 and 1.82 vs. 1.68 for WS-CP) and clean scenes (1.08 vs. 1.04). Varying strata count on EuroSAT shows smooth monotonic gains from K = 2 (CovGap 0.1161, S5 = 61.6\%) to K = 4 (0.1115, 62.6\%) and K = 6 (0.1073, 64.5\%) with constant clean set size (1.04).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.98\textwidth]{figures/fig5_conformal_coverage_efficiency.png}
+\caption{Conformal coverage, set size efficiency, and cross-dataset coverage error.}\label{fig:cp}
+\end{figure}
+\begin{table}[t]
+\centering
+\caption{Conformal prediction benchmark across 6 methods (alpha = 0.10).}\label{tab:cp}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lcccccc}
+\toprule
+\textbf{Dataset (Model)} & \textbf{Method} & \textbf{Clean Cov (Sz)} & \textbf{Corr Cov (Sz)} & \textbf{Sev-5} & \textbf{CovGap} & \textbf{Worst Under} \\
+\midrule
+EuroSAT (Vanilla) & LAC & 98.2\% (1.00) & 40.1\% (1.00) & 24.0\% & 0.4297 & 0.6597 \\
+ & APS & 99.3\% (1.06) & 57.0\% (2.24) & 44.9\% & 0.2907 & 0.4606 \\
+ & RAPS & 99.3\% (1.06) & 54.5\% (2.00) & 41.3\% & 0.3111 & 0.4872 \\
+ & TS-RAPS & 99.0\% (1.03) & 47.0\% (1.38) & 31.5\% & 0.3734 & 0.5853 \\
+ & Mixed-RAPS & 99.9\% (2.05) & 62.6\% (2.95) & 49.8\% & 0.2445 & 0.4025 \\
+ & WS-CP (Ours) & 99.0\% (1.09) & 73.2\% (4.03) & 64.0\% & 0.1554 & 0.2597 \\
+EuroSAT (WG+SpecAug) & LAC & 97.5\% (1.00) & 66.2\% (1.00) & 40.9\% & 0.2111 & 0.4914 \\
+ & APS & 99.1\% (1.08) & 83.1\% (1.98) & 68.6\% & 0.0903 & 0.2144 \\
+ & RAPS & 99.1\% (1.08) & 81.5\% (1.82) & 64.9\% & 0.1006 & 0.2506 \\
+ & TS-RAPS & 98.6\% (1.04) & 75.5\% (1.42) & 54.6\% & 0.1422 & 0.3542 \\
+ & Mixed-RAPS & 98.6\% (1.05) & 77.3\% (1.52) & 57.4\% & 0.1305 & 0.3261 \\
+ & WS-CP (Ours) & 98.6\% (1.04) & 79.8\% (1.68) & 62.6\% & 0.1115 & 0.2742 \\
+UC Merced (WG+SpecAug) & LAC & 96.2\% (1.00) & 80.8\% (1.00) & 60.4\% & 0.0979 & 0.2964 \\
+ & APS & 99.4\% (1.41) & 96.1\% (2.80) & 89.6\% & 0.0680 & 0.0044 \\
+ & RAPS & 99.0\% (1.32) & 94.7\% (2.23) & 85.7\% & 0.0685 & 0.0433 \\
+ & TS-RAPS & 98.4\% (1.12) & 89.9\% (1.51) & 75.8\% & 0.0687 & 0.1421 \\
+ & Mixed-RAPS & 98.7\% (1.18) & 91.7\% (1.72) & 79.4\% & 0.0653 & 0.1063 \\
+ & WS-CP (Ours) & 98.4\% (1.17) & 93.2\% (2.06) & 84.7\% & 0.0584 & 0.0528 \\
+RESISC45 (WG+SpecAug) & LAC & 91.9\% (1.01) & 63.7\% (1.00) & 35.5\% & 0.2225 & 0.5447 \\
+ & APS & 97.7\% (1.72) & 85.6\% (4.70) & 67.2\% & 0.0869 & 0.2275 \\
+ & RAPS & 97.3\% (1.49) & 81.8\% (3.10) & 59.6\% & 0.1109 & 0.3042 \\
+ & TS-RAPS & 96.1\% (1.26) & 76.6\% (2.15) & 51.7\% & 0.1361 & 0.3831 \\
+ & Mixed-RAPS & 97.2\% (1.40) & 79.5\% (2.56) & 55.9\% & 0.1222 & 0.3408 \\
+ & WS-CP (Ours) & 96.3\% (1.36) & 84.1\% (5.15) & 67.9\% & 0.0826 & 0.2214 \\
+\bottomrule
+\end{tabular}}
+\end{table}
+\subsection{Label-Free Shift Detection and Qualitative Error Analysis}
+Table 5 and Fig. 7a evaluate label-free shift detection at Severity 3. On UC Merced and NWPU-RESISC45, our spectral-gate score $\psi$(x) beats both MSP and Entropy by large margins: 78.95\% vs. 68.57\% MSP / 69.24\% Entropy (+9.7 to +10.4 pp) on UC Merced, and 81.28\% vs. 72.87\% MSP / 74.52\% Entropy (+6.8 to +8.4 pp) on RESISC45. On additive sensor noise (Gaussian, Shot, Impulse), $\psi$(x) achieves 96.29\%--100.00\% AUROC across all datasets. Fig. 8 provides a transparent qualitative look at Grad-CAM [41] localization and conformal sets across four EuroSAT scenes. On Clean Forest and Cloud-Occluded Permanent Crop, WaveGate + WS-CP focuses tightly on land structure and produces correct singleton sets (|C| = 1). On hazy Highway (S4), Vanilla + RAPS outputs an overconfident wrong singleton ({Herbaceous Vegetation}), whereas WS-CP detects elevated spectral shift ($\psi$ = 3.7) and widens its set to |C| = 3 to warn downstream analysts. On motion-blurred Residential Buildings (S4), however, both models misclassify the blurred blocks as Herbaceous Vegetation and $\psi$ remains modest ($\psi$ = 2.0), causing WS-CP to miss with |C| = 1. This failure case shows that severe directional blur can mimic smooth natural vegetation spectra, highlighting an explicit target for future local patch-variance descriptors.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.98\textwidth]{figures/fig6_ood_ablation_pareto.png}
+\caption{Label-free shift AUROC, WaveGate ablations, and robustness-latency Pareto frontier.}\label{fig:ood}
+\end{figure}
+\begin{table}[t]
+\centering
+\caption{Label-free shift detection OOD AUROC at Severity 3.}\label{tab:ood}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Dataset (Model)} & \textbf{MSP} & \textbf{Entropy} & \textbf{Spectral-Gate} & \textbf{Noise-3} \\
+\midrule
+EuroSAT (Vanilla) & 89.36\% & 90.20\% & 78.34\% & 100.00\% \\
+EuroSAT (WG+SpecAug) & 79.83\% & 80.09\% & 78.89\% & 100.00\% \\
+UC Merced (WG+SpecAug) & 68.57\% & 69.24\% & 78.95\% & 96.29\% \\
+RESISC45 (WG+SpecAug) & 72.87\% & 74.52\% & 81.28\% & 99.49\% \\
+\bottomrule
+\end{tabular}}
+\end{table}
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.98\textwidth]{figures/fig7_qualitative_sets_and_gradcam.png}
+\caption{Qualitative Grad-CAM localization and adaptive conformal prediction sets.}\label{fig:qual}
+\end{figure}
+
+\section{Discussion, Limitations, and Practical Deployment}
+Disentangling SpecAug vs. WaveGate Contributions. A fair reading of Table 1 shows that Gaussian SpecAug drives most of the raw +26.02 pp accuracy jump over Vanilla ResNet-50, while adding WaveGate on top of SpecAug yields a smaller but statistically significant gain (+0.61 pp, p\_holm = 0.0063, Friedman rank 1.73 vs. 2.09, tighter cross-seed SD 0.62 vs. 0.93). Why does WaveGate matter beyond +0.61 pp accuracy? Without WaveGate, a Vanilla backbone provides no explicit sub-band gating vector $\bar{g}$ and must rely solely on softmax confidence (MSP/Entropy) for shift detection and conformal calibration. As Tables 4 and 5 show, WaveGate's 8-D signature s(x) enables +6.8 to +10.4 pp stronger label-free shift detection on UCM/RESISC45 and powers WS-CP stratification at <0.27 ms latency overhead.
+
+Limitations and Deployment Outlook. Three limitations merit clear disclosure. First, global sub-band averages in s(x) dilute spatially localized corruptions such as small cloud patches (54.1\% OOD AUROC on EuroSAT cloud occlusion) and directional blur that resembles smooth natural textures (Fig. 8, right column). Incorporating spatial variance across local wavelet tiles is a direct next step. Second, Experiment 2 reports single-seed runs across the 12 backbone-dataset pairs due to GPU budget constraints, though the uniform 12/12 improvement pattern (+7.42 to +28.36 pp) leaves little doubt regarding cross-architecture consistency. Third, under extreme Severity-5 unseen shifts where exchangeability breaks sharply, coverage still dips below nominal 90\%; pairing WS-CP with unsupervised test-time normalization [36] is promising future work. With 0.77--0.88 ms/image GPU throughput on CNN backbones (>1,100 FPS), WaveGate-CP is immediately practical for real-time satellite downlink triage.
+
+\section{Conclusion}
+We introduced WaveGate-CP, a lightweight orthonormal 2D Haar wavelet gating module paired with shift-stratified conformal prediction for remote sensing scene classification under atmospheric and sensor corruptions. Grounded in exact Parseval energy conservation (Theorem 1), WaveGate adds at most 2.7\% parameters and 0.27 ms/image GPU latency while ranking first across 120 paired EuroSAT benchmark blocks (Friedman $\chi^2$ = 376.63, p = 2.44$\times$10$^{-77}$) and delivering consistent +7.42 to +28.36 pp corruption accuracy gains across all 12 backbone-dataset pairs on EuroSAT, UC Merced, and NWPU-RESISC45. Coupled with Ledoit-Wolf Mahalanobis shift scoring in the 8-D spectral-gate space, WS-CP achieves the lowest cross-severity coverage error on UC Merced (0.0584) and NWPU-RESISC45 (0.0826), halves Vanilla EuroSAT coverage error against RAPS, and boosts label-free shift detection AUROC by +6.8 to +10.4 pp over softmax confidence baselines.
+
+\section*{Statements and Declarations}
+\noindent\textbf{Funding:} No external funding was received for conducting this study.\\
+\noindent\textbf{Competing Interests:} The author declares no competing financial or non-financial interests.\\
+\noindent\textbf{Ethics Approval:} Not applicable. All experiments rely on publicly available optical remote sensing benchmarks (EuroSAT, UC Merced, NWPU-RESISC45) containing no human subjects or personal data.\\
+\noindent\textbf{Data Availability:} All three datasets (EuroSAT RGB, UC Merced Land Use, and NWPU-RESISC45) are publicly accessible from their original repositories [1-3]. Complete per-condition benchmark JSON results are provided in the supplementary archive.\\
+\noindent\textbf{Code Availability:} The complete reproducible PyTorch implementation (2D Haar DWT/IDWT, WaveGate, EO corruption suite, WS-CP calibration, and figure generation code) is included in the supplementary material and will be released publicly upon acceptance.\\
+\noindent\textbf{Author Contributions:} MD Matiur Rahman conceived the study, formulated WaveGate-CP and its theoretical analysis, implemented and executed all GPU benchmarks, ran statistical evaluations, produced all figures, and wrote and reviewed the manuscript.\\
+
+\bibliography{references}
+\end{document}
